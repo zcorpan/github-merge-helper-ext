@@ -1,6 +1,7 @@
 import { OUTPUT_SCHEMA, buildSystemPrompt, buildUserMessage, cleanDescription, repoRules } from "./rules.js";
 import { MAX_BODY_CHARS, MAX_TITLE_CHARS, cleanSuggestion, cleanTrailer, extractRefs, stripInvisible, validPullRef } from "./safety.js";
 import { DEFAULTS } from "./defaults.js";
+import { IMPROVE_MIN_HOST_VERSION, OFFER_AFTER, comparableMessage, improveGroup, offerPrompt, splitMessage, validPath } from "./improve.js";
 
 // Name of the native messaging host installed by native/install.py, which holds
 // the API key and makes the request (browser requests are blocked for some orgs).
@@ -22,6 +23,11 @@ const inflight = new Map();
 // or when the panel is closed.
 const SAVED_PREFIX = "pr:";
 const SAVED_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
+// Per rules group: the note count when the improvement offer was last
+// dismissed or copied.
+const OFFER_PREFIX = "improve:";
+// Right after a merge, GitHub's API can still say the PR is open.
+const MERGED_RETRY_DELAYS = [0, 5000, 15000];
 
 // Earlier versions stored the API key here; it now lives in the OS keychain.
 browser.storage.local.remove("apiKey");
@@ -39,14 +45,20 @@ browser.runtime.onMessage.addListener((message, sender) => {
   const { owner, repo, number } = message ?? {};
   if (!validPullRef(owner, repo, number)) return Promise.resolve({ error: "Invalid pull request reference." });
   const key = `${owner}/${repo}#${number}`;
-  if (message.type === "restore") return restoreSaved({ owner, repo, number, key }).catch(() => null);
+  const ref = { owner, repo, number, key };
+  if (message.type === "restore") return restoreSaved(ref).then((r) => withOffer(r, ref)).catch(() => null);
   if (message.type === "saveEdits") return saveEdits(key, message.title, message.body).catch(() => undefined);
+  if (message.type === "filled") return markFilled(key).catch(() => undefined);
   if (message.type === "forget") return browser.storage.local.remove(SAVED_PREFIX + key);
-  if (message.type === "prState") return prState({ owner, repo, number, key }).catch(() => ({ open: true }));
+  // The page says the PR was merged or closed.
+  if (message.type === "closed") return dropClosed(ref, null).catch(() => undefined);
+  if (message.type === "improveDismiss") return dismissOffer(ref).catch(() => undefined);
+  if (message.type === "prState") return prState(ref).catch(() => ({ open: true }));
   if (message.type === "cleanupEnabled") return cleanupEnabled().catch(() => ({ enabled: false }));
   if (message.type === "suggest") {
     if (inflight.has(key)) return inflight.get(key);
     const promise = suggest({ owner, repo, number, force: message.force === true })
+      .then((r) => withOffer(r, ref))
       .catch((e) => ({ error: describeError(e), needsSettings: e.needsSetup === true }))
       .finally(() => inflight.delete(key));
     inflight.set(key, promise);
@@ -140,6 +152,7 @@ async function suggest({ owner, repo, number, force }) {
     trailers: await coAuthorTrailers(api, pr, commits),
     diffTruncated,
     model: String(response.model),
+    effort: settings.effort,
   };
   cache.set(key, { headSha: pr.head.sha, response: result });
   await save(key, pr.head.sha, result, { keepEdits: false });
@@ -149,8 +162,10 @@ async function suggest({ owner, repo, number, force }) {
 async function save(key, headSha, result, { keepEdits }) {
   const storageKey = SAVED_PREFIX + key;
   const previous = keepEdits ? (await browser.storage.local.get(storageKey))[storageKey] : null;
-  const edits = previous?.headSha === headSha ? (previous.edits ?? null) : null;
-  await browser.storage.local.set({ [storageKey]: { headSha, savedAt: Date.now(), result, edits } });
+  const same = previous?.headSha === headSha;
+  const edits = same ? (previous.edits ?? null) : null;
+  const filled = same && previous.filled === true;
+  await browser.storage.local.set({ [storageKey]: { headSha, savedAt: Date.now(), result, edits, filled } });
 }
 
 // The saved result for a PR that's still open, re-validated, with any edits
@@ -177,6 +192,7 @@ async function restoreSaved({ owner, repo, number, key }) {
       trailers: r.trailers.map(cleanTrailer).filter(Boolean),
       diffTruncated: r.diffTruncated === true,
       model: String(r.model),
+      effort: typeof r.effort === "string" ? r.effort : null,
     };
   } catch {
     return forget();
@@ -186,7 +202,7 @@ async function restoreSaved({ owner, repo, number, key }) {
   try {
     const settings = await browser.storage.local.get(DEFAULTS);
     const pr = await (await githubFor(settings, owner, repo).gh(`/pulls/${number}`)).json();
-    if (pr.state !== "open") return forget();
+    if (pr.state !== "open") return dropClosed({ owner, repo, number, key }, pr).then(() => null);
     stale = pr.head.sha !== entry.headSha;
     if (!stale) cache.set(key, { headSha: entry.headSha, response: result });
   } catch {
@@ -208,9 +224,105 @@ async function prState({ owner, repo, number, key }) {
   const settings = await browser.storage.local.get(DEFAULTS);
   const pr = await (await githubFor(settings, owner, repo).gh(`/pulls/${number}`)).json();
   if (pr.state === "open") return { open: true };
-  cache.delete(key);
-  await browser.storage.local.remove(SAVED_PREFIX + key);
+  await dropClosed({ owner, repo, number, key }, pr);
   return { open: false };
+}
+
+// Forgets what was saved for a PR that's no longer open. If it was merged
+// after its suggestion was filled in, and the notes are opted in, notes how the
+// merged message differs. pr: the PR from GitHub's API, or null to fetch it.
+async function dropClosed(ref, pr) {
+  const storageKey = SAVED_PREFIX + ref.key;
+  const entry = (await browser.storage.local.get(storageKey))[storageKey];
+  cache.delete(ref.key);
+  await browser.storage.local.remove(storageKey);
+  if (entry?.filled === true) await noteMerge(ref, entry, pr).catch(() => {});
+}
+
+async function markFilled(key) {
+  const storageKey = SAVED_PREFIX + key;
+  const entry = (await browser.storage.local.get(storageKey))[storageKey];
+  if (entry && entry.filled !== true) await browser.storage.local.set({ [storageKey]: { ...entry, filled: true } });
+}
+
+// No Claude request: the PR and its merge commit from GitHub, compared with the
+// suggestion, and written by the native helper (which checks the opt-in again).
+async function noteMerge({ owner, repo, number }, entry, pr) {
+  if (!(await improveStatus()).enabled) return;
+  const { result } = entry;
+  const { suggestion } = cleanSuggestion(result?.suggestion);
+  if (!["review", "generate"].includes(result.mode)) return;
+  const settings = await browser.storage.local.get(DEFAULTS);
+  const { gh } = githubFor(settings, owner, repo);
+  for (const delay of pr ? [] : MERGED_RETRY_DELAYS) {
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    pr = await (await gh(`/pulls/${number}`)).json();
+    if (pr.state !== "open") break;
+  }
+  if (!pr?.merged || !/^[0-9a-f]{40}$/.test(pr.merge_commit_sha ?? "")) return;
+  const commit = await (await gh(`/commits/${pr.merge_commit_sha}`)).json();
+  const merged = splitMessage(String(commit.commit.message));
+  const a = comparableMessage(suggestion.title, suggestion.body);
+  const b = comparableMessage(merged.title.slice(0, MAX_TITLE_CHARS), merged.body.slice(0, MAX_BODY_CHARS));
+  if (a.title === b.title && a.body === b.body) return;
+  await callHost(
+    {
+      type: "noteMerge",
+      note: {
+        owner,
+        repo,
+        number,
+        extVersion: browser.runtime.getManifest().version,
+        mode: result.mode,
+        model: String(result.model),
+        effort: typeof result.effort === "string" ? result.effort : null,
+        private: pr.base?.repo?.private === true,
+        suggested: a,
+        merged: b,
+      },
+    },
+    IMPROVE_MIN_HOST_VERSION,
+  );
+}
+
+// Whether the notes are opted in, from the native helper. Any error (no helper,
+// an older one) means no.
+async function improveStatus() {
+  try {
+    const reply = await callHost({ type: "improveStatus" }, IMPROVE_MIN_HOST_VERSION);
+    if (reply.enabled !== true || !validPath(reply.notesPath) || !validPath(reply.checkout)) return { enabled: false };
+    const counts = reply.counts && typeof reply.counts === "object" ? reply.counts : {};
+    return { enabled: true, notesPath: reply.notesPath, checkout: reply.checkout, counts };
+  } catch {
+    return { enabled: false };
+  }
+}
+
+// Adds an offer to a suggestion shown in the panel, once enough merges in its
+// rules group were noted since the offer was last dismissed.
+async function withOffer(result, { owner, repo }) {
+  if (!result || result.error) return result;
+  const status = await improveStatus();
+  if (!status.enabled) return result;
+  const group = improveGroup(owner, repo);
+  const count = Number.isSafeInteger(status.counts[group]) ? status.counts[group] : 0;
+  const storageKey = OFFER_PREFIX + group;
+  let seen = Number((await browser.storage.local.get(storageKey))[storageKey]) || 0;
+  // Notes were removed (a change covered them, or it was declined).
+  if (count < seen) {
+    seen = count;
+    await browser.storage.local.set({ [storageKey]: count });
+  }
+  if (count - seen < OFFER_AFTER) return result;
+  return { ...result, improveOffer: { count: count - seen, group, prompt: offerPrompt(status, group) } };
+}
+
+async function dismissOffer({ owner, repo }) {
+  const status = await improveStatus();
+  if (!status.enabled) return;
+  const group = improveGroup(owner, repo);
+  const count = Number.isSafeInteger(status.counts[group]) ? status.counts[group] : 0;
+  await browser.storage.local.set({ [OFFER_PREFIX + group]: count });
 }
 
 function validEdits(edits) {
@@ -242,10 +354,10 @@ class HostError extends Error {
   }
 }
 
-async function callHost(message) {
+async function callHost(message, minHostVersion = MIN_HOST_VERSION) {
   let reply;
   try {
-    reply = await browser.runtime.sendNativeMessage(NATIVE_HOST, { ...message, minHostVersion: MIN_HOST_VERSION });
+    reply = await browser.runtime.sendNativeMessage(NATIVE_HOST, { ...message, minHostVersion });
   } catch (e) {
     const error = new Error(
       `Couldn't start the native helper (${e?.message ?? e}), which calls Claude for the extension. Clone https://github.com/zcorpan/github-merge-helper-ext, run \`python3 native/install.py\` in it, then restart Firefox.`,
@@ -255,7 +367,7 @@ async function callHost(message) {
   }
   // Helpers from before the version check don't send hostVersion.
   if (reply?.error?.outdated) throw new Error(String(reply.error.message));
-  if (typeof reply?.hostVersion !== "number" || reply.hostVersion < MIN_HOST_VERSION) {
+  if (typeof reply?.hostVersion !== "number" || reply.hostVersion < minHostVersion) {
     throw new Error(`The native helper is out of date. ${HOST_UPDATE}`);
   }
   if (!reply?.ok) throw new HostError(reply?.error ?? {});

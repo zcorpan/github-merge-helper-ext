@@ -3,8 +3,10 @@
 import importlib.util
 import json
 import struct
+import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -110,6 +112,122 @@ class Framing(unittest.TestCase):
         reply = self.run_host({"type": "messages", "params": good_params(tools=[])})
         self.assertFalse(reply["ok"])
         self.assertIn("Unexpected request fields: tools", reply["error"]["message"])
+
+
+def good_note(**overrides):
+    note = {
+        "owner": "whatwg",
+        "repo": "html",
+        "number": 123,
+        "extVersion": "0.5.0",
+        "mode": "generate",
+        "model": "claude-opus-5-5",
+        "effort": "medium",
+        "private": False,
+        "suggested": {"title": "Fix the thing", "body": "Fixes #1."},
+        "merged": {"title": "Fix the other thing", "body": "Fixes #1."},
+    }
+    note.update(overrides)
+    return note
+
+
+class ImproveNotes(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        root = Path(self.dir.name)
+        self.config = root / "config" / "skill-improvement"
+        self.notes = root / "state" / "skill-improvement" / host.NOTES_FILE
+        self.env = {k: os.environ.get(k) for k in ("XDG_CONFIG_HOME", "XDG_STATE_HOME")}
+        os.environ["XDG_CONFIG_HOME"] = str(root / "config")
+        os.environ["XDG_STATE_HOME"] = str(root / "state")
+        self.config.mkdir(parents=True)
+        self.original_read_api_key = host.read_api_key
+        host.read_api_key = lambda: self.fail("read the API key")
+
+    def tearDown(self):
+        host.read_api_key = self.original_read_api_key
+        for k, v in self.env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.dir.cleanup()
+
+    def opt(self, file, *names):
+        (self.config / file).write_text("".join(f"{n}\n" for n in names))
+
+    def test_off_by_default(self):
+        self.assertEqual(host.handle({"type": "improveStatus"}), {"ok": True, "enabled": False})
+        self.assertEqual(host.handle({"type": "noteMerge", "note": good_note()}), {"ok": True, "written": False})
+        self.assertFalse(self.notes.exists())
+
+    def test_opt_out_wins(self):
+        self.opt("opt-in", "github-merge-helper-ext")
+        self.opt("opt-out", "github-merge-helper-ext")
+        self.assertFalse(host.handle({"type": "improveStatus"})["enabled"])
+        host.handle({"type": "noteMerge", "note": good_note()})
+        self.assertFalse(self.notes.exists())
+
+    def test_other_names_dont_opt_in(self):
+        self.opt("opt-in", "file-issue", "github-merge-helper")
+        self.assertFalse(host.handle({"type": "improveStatus"})["enabled"])
+
+    def test_writes_and_counts(self):
+        self.opt("opt-in", "github-merge-helper-ext")
+        for number in (1, 2):
+            self.assertTrue(host.handle({"type": "noteMerge", "note": good_note(number=number)})["written"])
+        host.handle({"type": "noteMerge", "note": good_note(owner="Foo", repo="Bar", private=True)})
+        status = host.handle({"type": "improveStatus"})
+        self.assertEqual(status["counts"], {"whatwg/*": 2, "foo/bar": 1})
+        self.assertEqual(status["notesPath"], str(self.notes))
+        self.assertEqual(status["checkout"], str(HOST.parent.parent))
+        text = self.notes.read_text()
+        self.assertIn("## whatwg/* whatwg/html#1 (extension 0.5.0, host 2, ", text)
+        self.assertIn("    -Fix the thing\n    +Fix the other thing\n", text)
+        self.assertIn("private repository", text)
+        self.assertEqual(self.notes.stat().st_mode & 0o777, 0o600)
+
+    def test_quoted_text_cant_add_headings_or_hide_text(self):
+        self.opt("opt-in", "github-merge-helper-ext")
+        body = "x\n## whatwg/* whatwg/html#9 (fake\n```\nhi\u202edden\u200b"
+        host.handle({"type": "noteMerge", "note": good_note(merged={"title": "T", "body": body})})
+        self.assertEqual(host.note_counts(), {"whatwg/*": 1})
+        text = self.notes.read_text()
+        self.assertIn("    +## whatwg/* whatwg/html#9 (fake", text)
+        self.assertIn("+hidden", text)
+
+    def test_size_cap(self):
+        self.opt("opt-in", "github-merge-helper-ext")
+        self.notes.parent.mkdir(parents=True)
+        self.notes.write_text("x" * host.MAX_NOTES_BYTES)
+        self.assertFalse(host.handle({"type": "noteMerge", "note": good_note()})["written"])
+
+    def test_rejects_bad_notes(self):
+        self.opt("opt-in", "github-merge-helper-ext")
+        bad = [
+            {"owner": "../x"},
+            {"repo": ".."},
+            {"repo": "html/../../x"},
+            {"number": "1"},
+            {"number": 0},
+            {"extVersion": "1.0\n## x"},
+            {"mode": "other"},
+            {"model": "gpt-5"},
+            {"effort": "huge"},
+            {"private": "no"},
+            {"suggested": {"title": "x" * 201, "body": ""}},
+            {"merged": {"title": "", "body": "x" * 10_001}},
+            {"merged": {"title": "", "body": "", "path": "/etc/passwd"}},
+            {"path": "/tmp/x"},
+        ]
+        for override in bad:
+            with self.subTest(override=list(override)), self.assertRaises(host.InvalidRequest):
+                host.note_merge(good_note(**override))
+        self.assertFalse(self.notes.exists())
+
+    def test_group_matches_extension(self):
+        self.assertEqual(host.improve_group("WHATWG", "dom"), "whatwg/*")
+        self.assertEqual(host.improve_group("web-platform-tests", "wpt"), "web-platform-tests/wpt")
 
 
 if __name__ == "__main__":

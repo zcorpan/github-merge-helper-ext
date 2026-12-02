@@ -291,3 +291,13 @@
 .gmh-panel > .gmh-update-note {
   margin: var(--base-size-12, 12px) var(--base-size-16, 16px) 0 !important;
 }
+
+.gmh-improve {
+  margin-top: var(--base-size-12, 12px);
+  padding-top: var(--base-size-12, 12px);
+  border-top: var(--borderWidth-thin, 1px) solid var(--borderColor-muted, var(--borderColor-default, #d1d9e0));
+}
+
+.gmh-improve .gmh-model {
+  margin: 0 0 var(--base-size-8, 8px) !important;
+}

@@ -156,7 +156,7 @@ function closePanelForClosedPr(s) {
   s.panel?.remove();
   s.panel = null;
   s.result = null;
-  browser.runtime.sendMessage({ type: "forget", owner: s.owner, repo: s.repo, number: s.number }).catch(() => {});
+  browser.runtime.sendMessage({ type: "closed", owner: s.owner, repo: s.repo, number: s.number }).catch(() => {});
 }
 
 // A saved result for this PR, from an earlier visit or another tab.
@@ -574,6 +574,7 @@ function showResult(edits = null) {
     setTimeout(() => setText(copyButton.gmhLabel, "Copy"), 1500);
   });
   const regenerateButton = action("Regenerate", () => request(true));
+  const offer = s.result.improveOffer ? improveOffer(s.result.improveOffer) : null;
 
   const panel = h(
     "div",
@@ -599,11 +600,38 @@ function showResult(edits = null) {
       { className: "gmh-footer" },
       h("div", { className: "gmh-actions" }, fillButton, copyButton, regenerateButton, undoButton),
       h("p", { className: "gmh-model" }, `${model}, given this PR's title, description, commits, and diff via the native helper. Claude's answer can be influenced by text in the PR; read it before merging.`),
+      offer,
     ),
   );
   panel.gmh = { title, body, fillButton, undoButton, resize };
   replacePanel(panel);
   onEdit();
+}
+
+// Only shown when opted in to notes for improving the rules (see improve.js).
+// Copying or dismissing it hides it until more merges are noted.
+function improveOffer({ count, group, prompt }) {
+  const s = state;
+  const dismiss = () => {
+    s.result.improveOffer = null;
+    browser.runtime.sendMessage({ type: "improveDismiss", owner: s.owner, repo: s.repo, number: s.number }).catch(() => {});
+  };
+  const copyButton = action("Copy prompt for Claude Code", async () => {
+    await navigator.clipboard.writeText(prompt);
+    setText(copyButton.gmhLabel, "Copied");
+    dismiss();
+  });
+  const notNow = action("Not now", () => {
+    dismiss();
+    container.remove();
+  });
+  const container = h(
+    "div",
+    { className: "gmh-improve" },
+    h("p", { className: "gmh-model" }, `Noted your edits to the suggested message in ${count} merged PRs (${group}). A Claude Code session can turn them into a change to the rules.`),
+    h("div", { className: "gmh-actions" }, copyButton, notNow),
+  );
+  return container;
 }
 
 // Problems found by safety.js (not by the model) in the panel's current text.
@@ -679,6 +707,8 @@ function fill(merge) {
   if (!filledHere(fields)) state.filled = { title: fields.title, original };
   setNativeValue(fields.title, message.title);
   setNativeValue(fields.body, message.body);
+  // For the opt-in notes: a merge of this PR now says how the suggestion was edited.
+  browser.runtime.sendMessage({ type: "filled", owner: state.owner, repo: state.repo, number: state.number }).catch(() => {});
   check();
 }
 
