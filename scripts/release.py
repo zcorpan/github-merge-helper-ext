@@ -39,6 +39,24 @@ def run(*cmd, env=None, capture=False):
     return result.stdout.strip() if capture else None
 
 
+class SignFailed(Exception):
+    def __init__(self, output):
+        super().__init__("web-ext sign failed")
+        self.output = output
+
+
+def sign(*cmd, env):
+    """Runs web-ext sign, echoing its output, which the failure hints need."""
+    print("+", " ".join(cmd), flush=True)
+    proc = subprocess.Popen(cmd, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    lines = []
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        lines.append(line)
+    if proc.wait():
+        raise SignFailed("".join(lines))
+
+
 def bumped(version, level):
     parts = [int(part) for part in version.split(".")[:3]]
     if len(parts) != 3:
@@ -122,13 +140,13 @@ def main():
         )
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
             json.dump(metadata, f)
-        run(
+        sign(
             "npx", "web-ext", "sign", "--channel", "listed", "--approval-timeout", "0",
             "--source-dir", "dist", "--artifacts-dir", str(ARTIFACTS),
             "--amo-metadata", f.name, "--upload-source-code", str(source),
             env=env,
         )
-    except BaseException:
+    except BaseException as e:
         # If AMO got the version anyway (e.g. web-ext failed after creating it),
         # its number is used up: keep the release commit and finish by hand.
         if committed and Client(creds).version(new):
@@ -142,6 +160,12 @@ def main():
             subprocess.run(["git", "reset", "-q", "--soft", "HEAD~1"], cwd=ROOT, check=False)
             subprocess.run(["git", "restore", "--staged", "manifest.json", "package.json", "package-lock.json"], cwd=ROOT, check=False)
         subprocess.run(["git", "checkout", "--", "manifest.json", "package.json", "package-lock.json"], cwd=ROOT, check=False)
+        if isinstance(e, SignFailed) and "Distribution Agreement" in e.output:
+            sys.exit(
+                "AMO wants the account owner to accept its updated terms first, at "
+                "https://addons.mozilla.org/en-US/developers/addon/api/key/. Nothing was submitted; "
+                "rerun after accepting them."
+            )
         raise
 
     run("git", "tag", "-a", f"v{new}", "-m", f"Version {new}")
