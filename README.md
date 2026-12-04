@@ -57,7 +57,12 @@ On install, Firefox asks for access to `github.com` and `api.github.com`, and to
 
 ### 2. The native helper
 
-The extension calls Claude through a small helper program. From a checkout of this repository (macOS or Linux, Python 3.10 or later):
+The extension calls Claude through a small helper program instead of calling the API itself, for two reasons:
+
+- The Claude API rejects requests made from a browser for organizations with custom data-retention settings, so for those, the request has to come from outside the browser.
+- It keeps the API key out of the browser: it stays in the OS keychain, and only the helper reads it (see [Security](#security)).
+
+The cost is this extra install step, and no Windows support for now. From a checkout of this repository (macOS or Linux, Python 3.10 or later):
 
 ```sh
 git clone https://github.com/zcorpan/github-merge-helper-ext
