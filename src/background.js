@@ -46,7 +46,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
   if (!validPullRef(owner, repo, number)) return Promise.resolve({ error: "Invalid pull request reference." });
   const key = `${owner}/${repo}#${number}`;
   const ref = { owner, repo, number, key };
-  if (message.type === "restore") return restoreSaved(ref).then((r) => withOffer(r, ref)).catch(() => null);
+  if (message.type === "restore") return restoreSaved(ref).then((r) => withOffer(r, ref)).then(withCoAuthorSetting).catch(() => null);
   if (message.type === "saveEdits") return saveEdits(key, message.title, message.body).catch(() => undefined);
   if (message.type === "filled") return markFilled(key).catch(() => undefined);
   if (message.type === "forget") return browser.storage.local.remove(SAVED_PREFIX + key);
@@ -59,6 +59,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
     if (inflight.has(key)) return inflight.get(key);
     const promise = suggest({ owner, repo, number, force: message.force === true })
       .then((r) => withOffer(r, ref))
+      .then(withCoAuthorSetting)
       .catch((e) => ({ error: describeError(e), needsSettings: e.needsSetup === true }))
       .finally(() => inflight.delete(key));
     inflight.set(key, promise);
@@ -216,6 +217,15 @@ async function restoreSaved({ owner, repo, number, key }) {
 async function cleanupEnabled() {
   const settings = await browser.storage.local.get(DEFAULTS);
   return { enabled: settings.cleanUpSquash === true };
+}
+
+// Whether to leave Co-authored-by trailers out when filling in or copying. Read
+// for each reply rather than saved with the result, so a change applies to
+// results already saved.
+async function withCoAuthorSetting(result) {
+  if (!result || result.error) return result;
+  const settings = await browser.storage.local.get(DEFAULTS);
+  return { ...result, omitCoAuthors: settings.omitCoAuthors === true };
 }
 
 // Whether the PR is still open; if not (just merged or closed), forget what was

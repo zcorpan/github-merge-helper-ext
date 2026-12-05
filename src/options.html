@@ -15,6 +15,9 @@ python3 native/install.py --set-key # change the key</pre>
   <label class="checkbox"><input type="checkbox" name="cleanUpSquash"> Clean up GitHub’s squash commit title automatically</label>
   <p class="help">When you open the squash commit editor, remove the “(#123)” GitHub adds to the title. The description is left alone. No Claude request; “Restore” under the title undoes it.</p>
 
+  <label class="checkbox"><input type="checkbox" name="omitCoAuthors"> Leave out Co-authored-by trailers</label>
+  <p class="help">When filling in or copying a suggested message, don’t add “Co-authored-by:” lines, and drop the ones GitHub puts in its squash commit description. The panel lists them, so you can add them back by hand.</p>
+
   <label>Model
     <input type="text" name="model" list="models">
     <datalist id="models">

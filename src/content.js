@@ -519,7 +519,7 @@ function showError({ error, needsSettings }) {
 // edits: the panel's title and description as last edited (when restored).
 function showResult(edits = null) {
   const s = state;
-  const { suggestion, mode, diffTruncated, model, trailers, stale } = s.result;
+  const { suggestion, mode, diffTruncated, model, trailers, omitCoAuthors, stale } = s.result;
   const heading =
     mode === "generate"
       ? "Suggested squash commit message"
@@ -568,7 +568,7 @@ function showResult(edits = null) {
   });
   const undoButton = action("Undo", undo);
   const copyButton = action("Copy", async () => {
-    const message = finalMessage(title.value, body.value, trailers);
+    const message = finalMessage(title.value, body.value, omitCoAuthors ? [] : trailers);
     await navigator.clipboard.writeText([message.title, message.body].filter(Boolean).join("\n\n"));
     setText(copyButton.gmhLabel, "Copied");
     setTimeout(() => setText(copyButton.gmhLabel, "Copy"), 1500);
@@ -591,7 +591,7 @@ function showResult(edits = null) {
       title,
       h("label", { className: "gmh-label", htmlFor: body.id }, "Description"),
       body,
-      trailers.length ? h("p", { className: "gmh-trailers" }, `Added on fill/copy: ${uniqueTrailers(trailers).join(", ")}`) : null,
+      h("p", { className: "gmh-trailers" }),
       checks,
       h("p", { className: "gmh-hint" }),
     ),
@@ -694,6 +694,29 @@ function updatePanelControls(surfaces) {
   }
   setText(hint, text);
   hint.hidden = !text;
+  updateTrailersNote(editor);
+}
+
+// Lists the Co-authored-by trailers added on fill/copy, or, with the setting
+// to leave them out, the ones left out (including those in GitHub's form), so
+// they can be added by hand.
+function updateTrailersNote(editor) {
+  const note = state.panel.querySelector(".gmh-trailers");
+  const { trailers, omitCoAuthors } = state.result;
+  const fields = omitCoAuthors && editor ? commitFields(editor.merge) : null;
+  const list = uniqueTrailers(fields ? [...formTrailers(fields), ...trailers] : trailers);
+  const text = omitCoAuthors
+    ? `Not added because of the “Leave out Co-authored-by trailers” setting:\n${list.join("\n")}`
+    : `Added on fill/copy: ${list.join(", ")}`;
+  setText(note, list.length ? text : "");
+  note.hidden = !list.length;
+}
+
+// Co-authored-by lines in GitHub's commit form as it was before filling in
+// (GitHub's default squash description has them).
+function formTrailers(fields) {
+  const body = filledHere(fields) ? state.filled.original.body : fields.body.value;
+  return body.split("\n").filter((l) => /^co-authored-by:/i.test(l.trim()));
 }
 
 // Only puts text in GitHub's form; never submits it.
@@ -702,8 +725,8 @@ function fill(merge) {
   const controls = state.panel?.gmh;
   if (!fields || !controls) return;
   const original = { title: fields.title.value, body: fields.body.value };
-  const existing = original.body.split("\n").filter((l) => /^co-authored-by:/i.test(l.trim()));
-  const message = finalMessage(controls.title.value, controls.body.value, [...existing, ...state.result.trailers]);
+  const trailers = state.result.omitCoAuthors ? [] : [...formTrailers(fields), ...state.result.trailers];
+  const message = finalMessage(controls.title.value, controls.body.value, trailers);
   if (!filledHere(fields)) state.filled = { title: fields.title, original };
   setNativeValue(fields.title, message.title);
   setNativeValue(fields.body, message.body);

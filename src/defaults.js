@@ -4,4 +4,5 @@ export const DEFAULTS = {
   githubToken: "",
   extraInstructions: "",
   cleanUpSquash: true,
+  omitCoAuthors: false,
 };

@@ -231,6 +231,7 @@
 }
 
 .gmh-trailers {
+  white-space: pre-line;
   margin-top: var(--base-size-4, 4px) !important;
 }
 
