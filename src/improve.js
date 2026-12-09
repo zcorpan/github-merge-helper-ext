@@ -2,8 +2,8 @@
 // in is merged with a different message, the native helper appends both to a
 // local notes file, and the panel offers a prompt for a Claude Code session to
 // turn the notes into a change to rules.js. Off unless
-// ~/.config/skill-improvement/opt-in lists github-merge-helper-ext (the native
-// helper checks; the extension has no setting for it).
+// ~/.config/skill-improvement/opt-in lists github.com/zcorpan/github-merge-helper-ext
+// (the native helper checks; the extension has no setting for it).
 
 import { stripInvisible } from "./safety.js";
 

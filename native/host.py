@@ -8,7 +8,7 @@ The request comes from the extension, which builds it from untrusted PR data,
 so it is checked against a strict allowlist: no tools, a single user message,
 a fixed endpoint, size caps. The key is never sent back to the extension.
 
-If you opt in (`~/.config/skill-improvement/opt-in` lists `github-merge-helper-ext`),
+If you opt in (`~/.config/skill-improvement/opt-in` lists `github.com/zcorpan/github-merge-helper-ext`),
 it also appends notes about merged messages that differ from the suggestion to
 one fixed file, for improving the extension's rules from Claude Code.
 """
@@ -50,9 +50,9 @@ UPDATE_HINT = "In your github-merge-helper-ext checkout, run `git pull` and `pyt
 
 
 # Opt-in notes for improving the rules (the skill-improvement convention of
-# zcorpan-ai/agent-tooling's improve.md). Off unless opt-in lists SKILL_NAME.
-SKILL_NAME = "github-merge-helper-ext"
-NOTES_FILE = "github-merge-helper-ext.md"
+# zcorpan-ai/agent-tooling's improve.md). Off unless opt-in lists SKILL_ID.
+SKILL_ID = "github.com/zcorpan/github-merge-helper-ext"
+NOTES_FILE = SKILL_ID + ".md"
 MAX_NOTES_BYTES = 2_000_000
 MAX_TITLE_CHARS = 200  # MAX_TITLE_CHARS and MAX_BODY_CHARS in src/safety.js
 MAX_BODY_CHARS = 10_000
@@ -211,7 +211,7 @@ def listed(file):
         lines = (xdg_dir("XDG_CONFIG_HOME", ".config") / "skill-improvement" / file).read_text().splitlines()
     except (OSError, UnicodeDecodeError):
         return False
-    return SKILL_NAME in (line.strip() for line in lines)
+    return SKILL_ID in (line.strip() for line in lines)
 
 
 def improve_enabled():
