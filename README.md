@@ -106,9 +106,9 @@ After you update the extension, open PR pages keep working with a lone button re
 
 ## Notes for improving the rules (opt-in)
 
-Off by default, and the extension has no setting for it. To turn it on, add a line `github-merge-helper-ext` to `~/.config/skill-improvement/opt-in` (under `$XDG_CONFIG_HOME` if set), the convention of [agent-tooling's `improve.md`](https://github.com/zcorpan-ai/agent-tooling/blob/main/skills/build-tooling/improve.md). Remove it, or list the name in `opt-out`, to turn it off. This needs the native helper from this version or later.
+Off by default, and the extension has no setting for it. To turn it on, add a line `github.com/zcorpan/github-merge-helper-ext` to `~/.config/skill-improvement/opt-in` (under `$XDG_CONFIG_HOME` if set), the convention of [agent-tooling's `improve.md`](https://github.com/zcorpan-ai/agent-tooling/blob/main/skills/build-tooling/improve.md). Remove it, or list it in `opt-out`, to turn it off. This needs the native helper from this version or later.
 
-When it's on and you merge a PR after filling in a suggestion, the extension fetches the merge commit from GitHub, and if its message differs from the suggestion, the native helper appends both (as a diff) to `~/.local/state/skill-improvement/github-merge-helper-ext.md` (under `$XDG_STATE_HOME` if set). No Claude request is made. Once three merges for the same rules (`whatwg/*`, or a repository) are noted, the suggestion panel offers a prompt to paste into Claude Code, which turns the notes into a change to [`src/rules.js`](src/rules.js) if they show a pattern. Copying it or clicking "Not now" hides it until three more are noted.
+When it's on and you merge a PR after filling in a suggestion, the extension fetches the merge commit from GitHub, and if its message differs from the suggestion, the native helper appends both (as a diff) to `~/.local/state/skill-improvement/github.com/zcorpan/github-merge-helper-ext.md` (under `$XDG_STATE_HOME` if set). No Claude request is made. Once three merges for the same rules (`whatwg/*`, or a repository) are noted, the suggestion panel offers a prompt to paste into Claude Code, which turns the notes into a change to [`src/rules.js`](src/rules.js) if they show a pattern. Copying it or clicking "Not now" hides it until three more are noted.
 
 ## Security
 

@@ -162,18 +162,18 @@ class ImproveNotes(unittest.TestCase):
         self.assertFalse(self.notes.exists())
 
     def test_opt_out_wins(self):
-        self.opt("opt-in", "github-merge-helper-ext")
-        self.opt("opt-out", "github-merge-helper-ext")
+        self.opt("opt-in", host.SKILL_ID)
+        self.opt("opt-out", host.SKILL_ID)
         self.assertFalse(host.handle({"type": "improveStatus"})["enabled"])
         host.handle({"type": "noteMerge", "note": good_note()})
         self.assertFalse(self.notes.exists())
 
     def test_other_names_dont_opt_in(self):
-        self.opt("opt-in", "file-issue", "github-merge-helper")
+        self.opt("opt-in", "file-issue", "github-merge-helper", "github-merge-helper-ext", "github.com/someone/github-merge-helper-ext")
         self.assertFalse(host.handle({"type": "improveStatus"})["enabled"])
 
     def test_writes_and_counts(self):
-        self.opt("opt-in", "github-merge-helper-ext")
+        self.opt("opt-in", host.SKILL_ID)
         for number in (1, 2):
             self.assertTrue(host.handle({"type": "noteMerge", "note": good_note(number=number)})["written"])
         host.handle({"type": "noteMerge", "note": good_note(owner="Foo", repo="Bar", private=True)})
@@ -188,7 +188,7 @@ class ImproveNotes(unittest.TestCase):
         self.assertEqual(self.notes.stat().st_mode & 0o777, 0o600)
 
     def test_quoted_text_cant_add_headings_or_hide_text(self):
-        self.opt("opt-in", "github-merge-helper-ext")
+        self.opt("opt-in", host.SKILL_ID)
         body = "x\n## whatwg/* whatwg/html#9 (fake\n```\nhi\u202edden\u200b"
         host.handle({"type": "noteMerge", "note": good_note(merged={"title": "T", "body": body})})
         self.assertEqual(host.note_counts(), {"whatwg/*": 1})
@@ -197,13 +197,13 @@ class ImproveNotes(unittest.TestCase):
         self.assertIn("+hidden", text)
 
     def test_size_cap(self):
-        self.opt("opt-in", "github-merge-helper-ext")
+        self.opt("opt-in", host.SKILL_ID)
         self.notes.parent.mkdir(parents=True)
         self.notes.write_text("x" * host.MAX_NOTES_BYTES)
         self.assertFalse(host.handle({"type": "noteMerge", "note": good_note()})["written"])
 
     def test_rejects_bad_notes(self):
-        self.opt("opt-in", "github-merge-helper-ext")
+        self.opt("opt-in", host.SKILL_ID)
         bad = [
             {"owner": "../x"},
             {"repo": ".."},
